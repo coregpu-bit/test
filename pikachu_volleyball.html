@@ -1,0 +1,699 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<title>피카추 배구</title>
+<style>
+* { margin: 0; padding: 0; box-sizing: border-box; }
+body {
+  background: #1a1a2e;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  min-height: 100vh;
+  font-family: 'Courier New', monospace;
+}
+canvas { display: block; border: 3px solid #333; box-shadow: 0 0 40px rgba(255,220,0,0.3); }
+#info {
+  color: #aaa;
+  font-size: 13px;
+  margin-top: 10px;
+  text-align: center;
+  letter-spacing: 1px;
+}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="info">
+  [ A/D ] 이동 &nbsp;|&nbsp; [ W ] 점프 &nbsp;|&nbsp; [ S ] 스매시 &nbsp;&nbsp;||&nbsp;&nbsp;
+  [ ← / → ] 이동 &nbsp;|&nbsp; [ ↑ ] 점프 &nbsp;|&nbsp; [ ↓ ] 스매시
+</div>
+
+<script>
+const W = 640, H = 400;
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+canvas.width = W; canvas.height = H;
+
+const GROUND = H - 60;
+const NET_X = W / 2;
+const NET_H = 100;
+const GRAVITY = 0.5;
+const BALL_R = 18;
+const PIKA_W = 50, PIKA_H = 56;
+
+// ── 상태 ────────────────────────────────────
+let state = 'title';
+let score = [0, 0];
+let maxScore = 5;
+let frameCount = 0;
+let keys = {};
+
+// ── 배경 구름 ────────────────────────────────
+const clouds = Array.from({length:5}, () => ({
+  x: Math.random() * W, y: 30 + Math.random() * 60,
+  w: 60 + Math.random() * 80, spd: 0.2 + Math.random() * 0.3
+}));
+
+// ── 캐릭터 생성 ──────────────────────────────
+function makePika(side) {
+  return {
+    x: side === 0 ? 120 : W - 120,
+    y: GROUND,
+    vx: 0, vy: 0,
+    side,
+    onGround: true,
+    facing: side === 0 ? 1 : -1,
+    smashing: false, smashTimer: 0,
+    animT: 0,
+    chargeT: 0,
+  };
+}
+
+function makeBall(side) {
+  return {
+    x: side === 0 ? 160 : W - 160,
+    y: GROUND - 200,
+    vx: side === 0 ? 3 : -3,
+    vy: -2,
+    spin: 0,
+    lastTouch: -1,
+    trail: []
+  };
+}
+
+let p1, p2, ball;
+
+function init() {
+  p1 = makePika(0);
+  p2 = makePika(1);
+  ball = makeBall(0);
+  score = [0, 0];
+}
+
+function resetBall(side) {
+  ball = makeBall(side);
+}
+
+// ── 물리 ────────────────────────────────────
+function updatePika(p, leftKey, rightKey, jumpKey, smashKey) {
+  const spd = 4.5;
+
+  if (keys[leftKey]) { p.vx = -spd; p.facing = -1; }
+  else if (keys[rightKey]) { p.vx = spd; p.facing = 1; }
+  else p.vx *= 0.7;
+
+  if (keys[jumpKey] && p.onGround) { p.vy = -13; p.onGround = false; }
+
+  // 스매시
+  if (keys[smashKey] && !p.smashing) {
+    p.smashing = true; p.smashTimer = 18;
+  }
+  if (p.smashing) { p.smashTimer--; if (p.smashTimer <= 0) p.smashing = false; }
+
+  p.vy += GRAVITY;
+  p.x += p.vx;
+  p.y += p.vy;
+
+  // 바닥
+  if (p.y >= GROUND) { p.y = GROUND; p.vy = 0; p.onGround = true; }
+
+  // 자기 절반 영역 제한
+  const minX = p.side === 0 ? PIKA_W/2 + 4 : NET_X + 10 + PIKA_W/2;
+  const maxX = p.side === 0 ? NET_X - 10 - PIKA_W/2 : W - PIKA_W/2 - 4;
+  if (p.x < minX) p.x = minX;
+  if (p.x > maxX) p.x = maxX;
+
+  p.animT += 0.2;
+}
+
+function updateBall() {
+  ball.trail.push({x: ball.x, y: ball.y});
+  if (ball.trail.length > 10) ball.trail.shift();
+
+  ball.vy += GRAVITY * 0.85;
+  ball.x += ball.vx;
+  ball.y += ball.vy;
+  ball.spin += ball.vx * 0.05;
+
+  // 벽
+  if (ball.x - BALL_R < 0) { ball.x = BALL_R; ball.vx = Math.abs(ball.vx) * 0.85; }
+  if (ball.x + BALL_R > W) { ball.x = W - BALL_R; ball.vx = -Math.abs(ball.vx) * 0.85; }
+
+  // 천장
+  if (ball.y - BALL_R < 0) { ball.y = BALL_R; ball.vy = Math.abs(ball.vy) * 0.8; }
+
+  // 네트 충돌
+  const netTop = GROUND - NET_H;
+  if (ball.x + BALL_R > NET_X - 6 && ball.x - BALL_R < NET_X + 6 && ball.y > netTop) {
+    if (ball.vx > 0) { ball.x = NET_X - 6 - BALL_R; ball.vx = -Math.abs(ball.vx) * 0.6; }
+    else { ball.x = NET_X + 6 + BALL_R; ball.vx = Math.abs(ball.vx) * 0.6; }
+    ball.vy *= 0.6;
+  }
+
+  // 캐릭터 충돌
+  [p1, p2].forEach(p => {
+    const dx = ball.x - p.x;
+    const dy = ball.y - (p.y - PIKA_H / 2);
+    const dist = Math.sqrt(dx*dx + dy*dy);
+    const minDist = BALL_R + PIKA_W * 0.55;
+    if (dist < minDist) {
+      ball.lastTouch = p.side;
+      const nx = dx / dist, ny = dy / dist;
+      const relVx = ball.vx - p.vx;
+      const relVy = ball.vy - p.vy;
+      const dot = relVx * nx + relVy * ny;
+      const bounce = 1.6;
+
+      ball.vx -= bounce * dot * nx;
+      ball.vy -= bounce * dot * ny;
+
+      // 스매시
+      if (p.smashing) {
+        const dir = p.side === 0 ? 1 : -1;
+        ball.vx = dir * (9 + Math.abs(p.vx));
+        ball.vy = -8;
+      } else {
+        // 위쪽 방향으로 보정
+        if (ball.vy > -2) ball.vy = -6;
+        ball.vx += p.vx * 0.4;
+      }
+
+      // 겹침 해소
+      ball.x = p.x + nx * (minDist + 1);
+      ball.y = (p.y - PIKA_H/2) + ny * (minDist + 1);
+    }
+  });
+
+  // 바닥 닿음 → 득점
+  if (ball.y + BALL_R >= GROUND) {
+    const scorer = ball.x < NET_X ? 1 : 0; // 반대편이 득점
+    score[scorer]++;
+    if (score[scorer] >= maxScore) {
+      state = 'gameover';
+    } else {
+      resetBall(scorer === 0 ? 1 : 0);
+    }
+  }
+}
+
+// ── 그리기 ──────────────────────────────────
+function drawBackground() {
+  // 하늘
+  const sky = ctx.createLinearGradient(0, 0, 0, GROUND);
+  sky.addColorStop(0, '#87ceeb');
+  sky.addColorStop(1, '#c8e8ff');
+  ctx.fillStyle = sky;
+  ctx.fillRect(0, 0, W, GROUND);
+
+  // 구름
+  clouds.forEach(c => {
+    c.x += c.spd;
+    if (c.x - c.w/2 > W) c.x = -c.w/2;
+    ctx.fillStyle = 'rgba(255,255,255,0.85)';
+    ctx.beginPath();
+    ctx.ellipse(c.x, c.y, c.w/2, 22, 0, 0, Math.PI*2);
+    ctx.ellipse(c.x - c.w*0.25, c.y + 8, c.w*0.3, 16, 0, 0, Math.PI*2);
+    ctx.ellipse(c.x + c.w*0.25, c.y + 8, c.w*0.3, 16, 0, 0, Math.PI*2);
+    ctx.fill();
+  });
+
+  // 바닥 (잔디)
+  const grass = ctx.createLinearGradient(0, GROUND, 0, H);
+  grass.addColorStop(0, '#4caf50');
+  grass.addColorStop(0.3, '#388e3c');
+  grass.addColorStop(1, '#1b5e20');
+  ctx.fillStyle = grass;
+  ctx.fillRect(0, GROUND, W, H - GROUND);
+
+  // 바닥 라인
+  ctx.strokeStyle = 'rgba(255,255,255,0.4)';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(0, GROUND);
+  ctx.lineTo(W, GROUND);
+  ctx.stroke();
+
+  // 중앙선 (바닥)
+  ctx.strokeStyle = 'rgba(255,255,255,0.3)';
+  ctx.setLineDash([8, 8]);
+  ctx.beginPath();
+  ctx.moveTo(NET_X, GROUND);
+  ctx.lineTo(NET_X, H);
+  ctx.stroke();
+  ctx.setLineDash([]);
+}
+
+function drawNet() {
+  const netTop = GROUND - NET_H;
+  // 지주
+  ctx.fillStyle = '#bbb';
+  ctx.fillRect(NET_X - 5, netTop, 10, NET_H);
+  // 그물
+  ctx.strokeStyle = '#fff';
+  ctx.lineWidth = 1.5;
+  const cols = 6, rows = 5;
+  for (let i = 0; i <= cols; i++) {
+    const x = (NET_X - 5) + (10 / cols) * i;
+    ctx.beginPath(); ctx.moveTo(x, netTop); ctx.lineTo(x, GROUND); ctx.stroke();
+  }
+  for (let j = 0; j <= rows; j++) {
+    const y = netTop + (NET_H / rows) * j;
+    ctx.beginPath(); ctx.moveTo(NET_X - 5, y); ctx.lineTo(NET_X + 5, y); ctx.stroke();
+  }
+  // 상단 테이프
+  ctx.fillStyle = '#ff3333';
+  ctx.fillRect(NET_X - 7, netTop - 5, 14, 10);
+}
+
+// ── 피카추 그리기 ────────────────────────────
+function drawPika(p) {
+  ctx.save();
+  ctx.translate(p.x, p.y - PIKA_H / 2);
+  ctx.scale(p.facing, 1);
+
+  const bob = p.onGround ? Math.sin(p.animT) * 2 : 0;
+  const legSwing = p.onGround ? Math.sin(p.animT * 2) * 8 : 0;
+
+  // 꼬리
+  ctx.save();
+  ctx.translate(p.facing * -20, -10 + bob);
+  ctx.rotate(0.4 + Math.sin(p.animT * 1.5) * 0.2);
+  ctx.fillStyle = '#ffd700';
+  ctx.beginPath();
+  ctx.moveTo(0, 0);
+  ctx.lineTo(-8, -18);
+  ctx.lineTo(-2, -24);
+  ctx.lineTo(10, -14);
+  ctx.lineTo(12, -6);
+  ctx.closePath();
+  ctx.fill();
+  ctx.strokeStyle = '#e0a000';
+  ctx.lineWidth = 1;
+  ctx.stroke();
+  // 꼬리 끝 갈색
+  ctx.fillStyle = '#8b4513';
+  ctx.beginPath();
+  ctx.moveTo(-8, -18);
+  ctx.lineTo(-2, -24);
+  ctx.lineTo(4, -20);
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+
+  // 다리
+  ctx.fillStyle = '#ffd700';
+  // 왼발
+  ctx.save();
+  ctx.translate(-12, 22 + bob);
+  ctx.rotate((-legSwing * Math.PI) / 180);
+  ctx.beginPath();
+  ctx.ellipse(0, 10, 7, 12, 0, 0, Math.PI*2);
+  ctx.fill();
+  ctx.restore();
+  // 오른발
+  ctx.save();
+  ctx.translate(12, 22 + bob);
+  ctx.rotate((legSwing * Math.PI) / 180);
+  ctx.beginPath();
+  ctx.ellipse(0, 10, 7, 12, 0, 0, Math.PI*2);
+  ctx.fill();
+  ctx.restore();
+
+  // 몸통
+  ctx.fillStyle = '#ffd700';
+  ctx.beginPath();
+  ctx.ellipse(0, 10 + bob, 22, 24, 0, 0, Math.PI*2);
+  ctx.fill();
+
+  // 갈색 줄무늬 (등)
+  ctx.fillStyle = '#c8860a';
+  ctx.beginPath();
+  ctx.ellipse(-4, -2 + bob, 5, 10, -0.3, 0, Math.PI);
+  ctx.fill();
+  ctx.beginPath();
+  ctx.ellipse(6, -2 + bob, 5, 10, 0.3, 0, Math.PI);
+  ctx.fill();
+
+  // 볼살 (빨간 원)
+  ctx.fillStyle = '#ff4444';
+  ctx.beginPath();
+  ctx.arc(16, 4 + bob, 7, 0, Math.PI*2);
+  ctx.fill();
+
+  // 머리
+  ctx.fillStyle = '#ffd700';
+  ctx.beginPath();
+  ctx.ellipse(0, -8 + bob, 20, 18, 0, 0, Math.PI*2);
+  ctx.fill();
+
+  // 귀
+  // 왼쪽 귀
+  ctx.fillStyle = '#ffd700';
+  ctx.beginPath();
+  ctx.moveTo(-14, -18 + bob);
+  ctx.lineTo(-20, -42 + bob);
+  ctx.lineTo(-8, -36 + bob);
+  ctx.closePath();
+  ctx.fill();
+  ctx.fillStyle = '#222';
+  ctx.beginPath();
+  ctx.moveTo(-14, -20 + bob);
+  ctx.lineTo(-19, -40 + bob);
+  ctx.lineTo(-10, -35 + bob);
+  ctx.closePath();
+  ctx.fill();
+
+  // 오른쪽 귀
+  ctx.fillStyle = '#ffd700';
+  ctx.beginPath();
+  ctx.moveTo(14, -18 + bob);
+  ctx.lineTo(20, -42 + bob);
+  ctx.lineTo(8, -36 + bob);
+  ctx.closePath();
+  ctx.fill();
+  ctx.fillStyle = '#222';
+  ctx.beginPath();
+  ctx.moveTo(14, -20 + bob);
+  ctx.lineTo(19, -40 + bob);
+  ctx.lineTo(10, -35 + bob);
+  ctx.closePath();
+  ctx.fill();
+
+  // 눈
+  const eyeY = -10 + bob;
+  ctx.fillStyle = '#222';
+  ctx.beginPath();
+  ctx.arc(-7, eyeY, 4, 0, Math.PI*2);
+  ctx.arc(7, eyeY, 4, 0, Math.PI*2);
+  ctx.fill();
+  ctx.fillStyle = '#fff';
+  ctx.beginPath();
+  ctx.arc(-5.5, eyeY - 1.5, 1.5, 0, Math.PI*2);
+  ctx.arc(8.5, eyeY - 1.5, 1.5, 0, Math.PI*2);
+  ctx.fill();
+
+  // 입 / 표정
+  ctx.strokeStyle = '#222';
+  ctx.lineWidth = 2;
+  if (p.smashing) {
+    // 스매시 중 - 화난 표정
+    ctx.beginPath();
+    ctx.arc(0, -5 + bob, 7, 0.2, Math.PI - 0.2);
+    ctx.stroke();
+    // 눈썹
+    ctx.beginPath();
+    ctx.moveTo(-10, eyeY - 5); ctx.lineTo(-4, eyeY - 3);
+    ctx.moveTo(4, eyeY - 3); ctx.lineTo(10, eyeY - 5);
+    ctx.stroke();
+  } else {
+    // 기본 - 웃는 표정
+    ctx.beginPath();
+    ctx.arc(0, -4 + bob, 6, 0.2, Math.PI - 0.2);
+    ctx.stroke();
+  }
+
+  // 팔 (스매시 시 위로)
+  ctx.fillStyle = '#ffd700';
+  if (p.smashing) {
+    // 왼팔 위로
+    ctx.save();
+    ctx.translate(-18, 0 + bob);
+    ctx.rotate(-1.0);
+    ctx.beginPath();
+    ctx.ellipse(0, 0, 6, 14, 0, 0, Math.PI*2);
+    ctx.fill();
+    ctx.restore();
+    // 오른팔 위로
+    ctx.save();
+    ctx.translate(18, 0 + bob);
+    ctx.rotate(1.0);
+    ctx.beginPath();
+    ctx.ellipse(0, 0, 6, 14, 0, 0, Math.PI*2);
+    ctx.fill();
+    ctx.restore();
+    // 번개 이펙트
+    ctx.strokeStyle = '#ffff00';
+    ctx.lineWidth = 2.5;
+    ctx.shadowColor = '#ffff00';
+    ctx.shadowBlur = 10;
+    ctx.beginPath();
+    ctx.moveTo(-8, -22 + bob); ctx.lineTo(-4, -30 + bob); ctx.lineTo(-10, -30 + bob); ctx.lineTo(-6, -38 + bob);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(8, -22 + bob); ctx.lineTo(4, -30 + bob); ctx.lineTo(10, -30 + bob); ctx.lineTo(6, -38 + bob);
+    ctx.stroke();
+    ctx.shadowBlur = 0;
+  } else {
+    ctx.save();
+    ctx.translate(-18, 4 + bob);
+    ctx.rotate(0.3);
+    ctx.beginPath();
+    ctx.ellipse(0, 0, 6, 12, 0, 0, Math.PI*2);
+    ctx.fill();
+    ctx.restore();
+    ctx.save();
+    ctx.translate(18, 4 + bob);
+    ctx.rotate(-0.3);
+    ctx.beginPath();
+    ctx.ellipse(0, 0, 6, 12, 0, 0, Math.PI*2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  ctx.restore();
+}
+
+// ── 공 그리기 ────────────────────────────────
+function drawBall() {
+  // 잔상
+  ball.trail.forEach((t, i) => {
+    const a = (i / ball.trail.length) * 0.3;
+    ctx.globalAlpha = a;
+    ctx.fillStyle = '#fff';
+    ctx.beginPath();
+    ctx.arc(t.x, t.y, BALL_R * (i / ball.trail.length) * 0.8, 0, Math.PI*2);
+    ctx.fill();
+  });
+  ctx.globalAlpha = 1;
+
+  // 그림자
+  ctx.fillStyle = 'rgba(0,0,0,0.15)';
+  ctx.beginPath();
+  const shadowY = GROUND + 4;
+  const shadowScaleX = 1 + (ball.y - GROUND) * 0.002;
+  ctx.ellipse(ball.x, shadowY, BALL_R * shadowScaleX, 6, 0, 0, Math.PI*2);
+  ctx.fill();
+
+  // 공
+  ctx.save();
+  ctx.translate(ball.x, ball.y);
+  ctx.rotate(ball.spin);
+
+  const grad = ctx.createRadialGradient(-4, -5, 2, 0, 0, BALL_R);
+  grad.addColorStop(0, '#fff');
+  grad.addColorStop(0.4, '#ffe0b2');
+  grad.addColorStop(1, '#ffcc80');
+  ctx.fillStyle = grad;
+  ctx.beginPath();
+  ctx.arc(0, 0, BALL_R, 0, Math.PI*2);
+  ctx.fill();
+
+  // 공 무늬
+  ctx.strokeStyle = '#e0a000';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.arc(0, 0, BALL_R, 0, Math.PI*2);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(-BALL_R, 0); ctx.lineTo(BALL_R, 0);
+  ctx.moveTo(0, -BALL_R); ctx.lineTo(0, BALL_R);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(0, 0, BALL_R * 0.55, 0, Math.PI*2);
+  ctx.stroke();
+
+  ctx.restore();
+}
+
+// ── HUD ─────────────────────────────────────
+function drawHUD() {
+  // 점수판 배경
+  ctx.fillStyle = 'rgba(0,0,0,0.55)';
+  ctx.beginPath();
+  ctx.roundRect(W/2 - 110, 8, 220, 44, 10);
+  ctx.fill();
+
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#ffdd00';
+  ctx.font = 'bold 28px Courier New';
+  ctx.fillText(`${score[0]}`, W/2 - 50, 42);
+  ctx.fillStyle = '#aaa';
+  ctx.font = '18px Courier New';
+  ctx.fillText(':', W/2, 40);
+  ctx.fillStyle = '#ffdd00';
+  ctx.font = 'bold 28px Courier New';
+  ctx.fillText(`${score[1]}`, W/2 + 50, 42);
+
+  // 서브 라벨
+  ctx.font = '11px Courier New';
+  ctx.fillStyle = '#88ddff';
+  ctx.fillText('P1', W/2 - 50, 18);
+  ctx.fillText('P2', W/2 + 50, 18);
+}
+
+// ── 타이틀 / 게임오버 ────────────────────────
+function drawTitle() {
+  drawBackground();
+
+  // 타이틀 텍스트
+  ctx.textAlign = 'center';
+  ctx.font = 'bold 44px Courier New';
+  ctx.fillStyle = '#ffd700';
+  ctx.shadowColor = '#ff8800';
+  ctx.shadowBlur = 20;
+  ctx.fillText('피카추 배구', W/2, 120);
+  ctx.shadowBlur = 0;
+
+  ctx.font = '15px Courier New';
+  ctx.fillStyle = '#333';
+  ctx.fillText('PIKACHU VOLLEYBALL', W/2, 148);
+
+  // 조작법
+  ctx.fillStyle = 'rgba(0,0,0,0.4)';
+  ctx.beginPath();
+  ctx.roundRect(W/2 - 220, 175, 440, 100, 10);
+  ctx.fill();
+
+  ctx.font = '14px Courier New';
+  ctx.fillStyle = '#fff';
+  ctx.fillText('P1 :  A / D 이동   W 점프   S 스매시', W/2, 210);
+  ctx.fillText('P2 :  ← / → 이동   ↑ 점프   ↓ 스매시', W/2, 240);
+  ctx.fillStyle = '#aaa';
+  ctx.font = '12px Courier New';
+  ctx.fillText(`먼저 ${maxScore}점 득점 시 승리!`, W/2, 268);
+
+  // 깜빡이는 시작 메시지
+  if (Math.floor(frameCount / 35) % 2 === 0) {
+    ctx.fillStyle = '#ffff00';
+    ctx.font = 'bold 18px Courier New';
+    ctx.shadowColor = '#ffff00';
+    ctx.shadowBlur = 10;
+    ctx.fillText('[ SPACE ] 게임 시작', W/2, 330);
+    ctx.shadowBlur = 0;
+  }
+
+  // 데모 피카추
+  ctx.save();
+  ctx.translate(180, GROUND - 28);
+  drawPikaDemo(1, frameCount);
+  ctx.restore();
+  ctx.save();
+  ctx.translate(460, GROUND - 28);
+  drawPikaDemo(-1, frameCount + 40);
+  ctx.restore();
+
+  drawNet();
+}
+
+function drawPikaDemo(facing, t) {
+  // 간단한 데모용 피카추
+  const bob = Math.sin(t * 0.08) * 3;
+  ctx.save();
+  ctx.scale(facing, 1);
+  ctx.fillStyle = '#ffd700';
+  ctx.beginPath(); ctx.ellipse(0, 8 + bob, 20, 22, 0, 0, Math.PI*2); ctx.fill();
+  ctx.beginPath(); ctx.ellipse(0, -8 + bob, 18, 16, 0, 0, Math.PI*2); ctx.fill();
+  ctx.fillStyle = '#222';
+  ctx.beginPath(); ctx.arc(-6, -10 + bob, 3.5, 0, Math.PI*2); ctx.fill();
+  ctx.beginPath(); ctx.arc(6, -10 + bob, 3.5, 0, Math.PI*2); ctx.fill();
+  ctx.fillStyle = '#ff4444';
+  ctx.beginPath(); ctx.arc(14, -2 + bob, 6, 0, Math.PI*2); ctx.fill();
+  ctx.fillStyle = '#ffd700';
+  ctx.beginPath(); ctx.moveTo(-12,-18+bob); ctx.lineTo(-18,-38+bob); ctx.lineTo(-6,-32+bob); ctx.closePath(); ctx.fill();
+  ctx.fillStyle = '#222';
+  ctx.beginPath(); ctx.moveTo(-12,-20+bob); ctx.lineTo(-17,-37+bob); ctx.lineTo(-8,-32+bob); ctx.closePath(); ctx.fill();
+  ctx.fillStyle = '#ffd700';
+  ctx.beginPath(); ctx.moveTo(12,-18+bob); ctx.lineTo(18,-38+bob); ctx.lineTo(6,-32+bob); ctx.closePath(); ctx.fill();
+  ctx.fillStyle = '#222';
+  ctx.beginPath(); ctx.moveTo(12,-20+bob); ctx.lineTo(17,-37+bob); ctx.lineTo(8,-32+bob); ctx.closePath(); ctx.fill();
+  ctx.restore();
+}
+
+function drawGameOver() {
+  drawBackground();
+  drawNet();
+  drawPika(p1); drawPika(p2);
+  drawBall();
+
+  ctx.fillStyle = 'rgba(0,0,0,0.6)';
+  ctx.fillRect(0, 0, W, H);
+
+  const winner = score[0] >= maxScore ? 'P1 승리!' : 'P2 승리!';
+  ctx.textAlign = 'center';
+  ctx.font = 'bold 48px Courier New';
+  ctx.fillStyle = '#ffd700';
+  ctx.shadowColor = '#ff8800';
+  ctx.shadowBlur = 25;
+  ctx.fillText(winner, W/2, 180);
+  ctx.shadowBlur = 0;
+
+  ctx.font = '22px Courier New';
+  ctx.fillStyle = '#fff';
+  ctx.fillText(`${score[0]}  :  ${score[1]}`, W/2, 240);
+
+  if (Math.floor(frameCount / 35) % 2 === 0) {
+    ctx.font = 'bold 16px Courier New';
+    ctx.fillStyle = '#ffff00';
+    ctx.fillText('[ SPACE ] 다시 시작', W/2, 310);
+  }
+}
+
+// ── 메인 루프 ────────────────────────────────
+function loop() {
+  requestAnimationFrame(loop);
+  frameCount++;
+
+  if (state === 'title') {
+    drawTitle();
+    return;
+  }
+  if (state === 'gameover') {
+    drawGameOver();
+    return;
+  }
+
+  // 업데이트
+  updatePika(p1, 'a', 'd', 'w', 's');
+  updatePika(p2, 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown');
+  updateBall();
+
+  // 그리기
+  drawBackground();
+  drawNet();
+  drawBall();
+  drawPika(p1);
+  drawPika(p2);
+  drawHUD();
+}
+
+// ── 입력 ────────────────────────────────────
+document.addEventListener('keydown', e => {
+  keys[e.key] = true;
+  if (e.key === ' ') {
+    if (state === 'title') { state = 'playing'; init(); }
+    else if (state === 'gameover') { state = 'playing'; init(); }
+    e.preventDefault();
+  }
+  if (['ArrowLeft','ArrowRight','ArrowUp','ArrowDown',' '].includes(e.key)) e.preventDefault();
+});
+document.addEventListener('keyup', e => { keys[e.key] = false; });
+
+// ── 시작 ────────────────────────────────────
+p1 = makePika(0); p2 = makePika(1); ball = makeBall(0);
+loop();
+</script>
+</body>
+</html>

@@ -1,0 +1,664 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<title>갤러그</title>
+<style>
+* { margin: 0; padding: 0; box-sizing: border-box; }
+body {
+  background: #000;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  min-height: 100vh;
+  font-family: 'Courier New', monospace;
+  overflow: hidden;
+}
+canvas { display: block; background: #000; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+const W = 480, H = 640;
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+canvas.width = W; canvas.height = H;
+
+// ── 상태 ──────────────────────────────────────────
+let state = 'title'; // title | playing | gameover
+let score = 0, hiscore = 0, lives = 3, stage = 1;
+let player, bullets, enemies, enemyBullets, stars, explosions, raf;
+let keys = {};
+let shootCooldown = 0;
+let stageCleared = false, stageClearTimer = 0;
+let bossActive = false;
+
+// ── 별 배경 ──────────────────────────────────────
+function makeStars() {
+  stars = Array.from({length: 80}, () => ({
+    x: Math.random() * W,
+    y: Math.random() * H,
+    r: Math.random() * 1.5 + 0.3,
+    spd: Math.random() * 1 + 0.3
+  }));
+}
+
+function updateStars() {
+  stars.forEach(s => { s.y += s.spd; if (s.y > H) { s.y = 0; s.x = Math.random() * W; } });
+}
+
+function drawStars() {
+  stars.forEach(s => {
+    ctx.beginPath();
+    ctx.arc(s.x, s.y, s.r, 0, Math.PI * 2);
+    ctx.fillStyle = `rgba(255,255,255,${0.4 + s.spd * 0.3})`;
+    ctx.fill();
+  });
+}
+
+// ── 플레이어 ─────────────────────────────────────
+function makePlayer() {
+  return { x: W / 2, y: H - 70, w: 36, h: 32, invincible: 0, flash: 0 };
+}
+
+function drawPlayer(p) {
+  if (p.invincible > 0 && Math.floor(p.flash / 4) % 2 === 0) return;
+  ctx.save();
+  ctx.translate(p.x, p.y);
+  // 동체
+  ctx.fillStyle = '#00e5ff';
+  ctx.beginPath();
+  ctx.moveTo(0, -16);
+  ctx.lineTo(8, 0);
+  ctx.lineTo(6, 8);
+  ctx.lineTo(-6, 8);
+  ctx.lineTo(-8, 0);
+  ctx.closePath();
+  ctx.fill();
+  // 날개
+  ctx.fillStyle = '#0080ff';
+  ctx.beginPath();
+  ctx.moveTo(-8, 0);
+  ctx.lineTo(-18, 10);
+  ctx.lineTo(-14, 14);
+  ctx.lineTo(-6, 8);
+  ctx.closePath();
+  ctx.fill();
+  ctx.beginPath();
+  ctx.moveTo(8, 0);
+  ctx.lineTo(18, 10);
+  ctx.lineTo(14, 14);
+  ctx.lineTo(6, 8);
+  ctx.closePath();
+  ctx.fill();
+  // 엔진 불꽃
+  const flame = Math.random() * 8 + 6;
+  ctx.fillStyle = '#ff6a00';
+  ctx.beginPath();
+  ctx.moveTo(-4, 10);
+  ctx.lineTo(0, 10 + flame);
+  ctx.lineTo(4, 10);
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+}
+
+// ── 적 ───────────────────────────────────────────
+const ENEMY_TYPES = {
+  bee:  { color: '#ffdd00', accent: '#ff6600', hp: 1, pts: 100, w: 28, h: 24 },
+  moth: { color: '#cc44ff', accent: '#ff44ff', hp: 1, pts: 160, w: 30, h: 26 },
+  boss: { color: '#ff2222', accent: '#ff8800', hp: 3, pts: 400, w: 38, h: 32 },
+};
+
+function makeEnemies() {
+  enemies = [];
+  const cols = 10, beeRows = 2, mothRows = 2;
+  const sx = 40, sy = 60, gx = 40, gy = 38;
+
+  for (let r = 0; r < 2; r++) {
+    for (let c = 0; c < cols; c++) {
+      enemies.push(makeEnemy('boss', sx + c * gx, sy + r * gy));
+    }
+  }
+  for (let r = 0; r < mothRows; r++) {
+    for (let c = 0; c < cols; c++) {
+      enemies.push(makeEnemy('moth', sx + c * gx, sy + 2 * gy + r * gy));
+    }
+  }
+  for (let r = 0; r < beeRows; r++) {
+    for (let c = 0; c < cols; c++) {
+      enemies.push(makeEnemy('bee', sx + c * gx, sy + 4 * gy + r * gy));
+    }
+  }
+}
+
+function makeEnemy(type, x, y) {
+  const t = ENEMY_TYPES[type];
+  return {
+    type, x, y, ox: x, oy: y,
+    hp: t.hp + Math.floor(stage / 3),
+    maxHp: t.hp + Math.floor(stage / 3),
+    w: t.w, h: t.h,
+    pts: t.pts * stage,
+    alive: true,
+    diving: false,
+    diveX: 0, diveY: 0, diveAngle: 0, diveSpd: 0,
+    shootTimer: Math.random() * 120,
+    animT: Math.random() * Math.PI * 2,
+    hitFlash: 0
+  };
+}
+
+function drawEnemy(e) {
+  if (!e.alive) return;
+  ctx.save();
+  ctx.translate(e.x, e.y);
+  if (e.hitFlash > 0) { ctx.filter = 'brightness(3)'; }
+  const t = ENEMY_TYPES[e.type];
+  if (e.type === 'bee') drawBee(t);
+  else if (e.type === 'moth') drawMoth(t);
+  else drawBossEnemy(t, e);
+  ctx.filter = 'none';
+  // HP 바 (보스형)
+  if (e.maxHp > 1 && e.hp < e.maxHp) {
+    const bw = e.w;
+    ctx.fillStyle = '#333';
+    ctx.fillRect(-bw/2, -e.h/2 - 8, bw, 4);
+    ctx.fillStyle = '#f00';
+    ctx.fillRect(-bw/2, -e.h/2 - 8, bw * (e.hp / e.maxHp), 4);
+  }
+  ctx.restore();
+}
+
+function drawBee(t) {
+  ctx.fillStyle = t.color;
+  ctx.beginPath();
+  ctx.ellipse(0, 0, 10, 12, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = t.accent;
+  ctx.beginPath();
+  ctx.ellipse(-8, 2, 8, 5, -0.3, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.beginPath();
+  ctx.ellipse(8, 2, 8, 5, 0.3, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#fff';
+  ctx.beginPath();
+  ctx.arc(-3, -3, 3, 0, Math.PI * 2);
+  ctx.arc(3, -3, 3, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#000';
+  ctx.beginPath();
+  ctx.arc(-3, -3, 1.5, 0, Math.PI * 2);
+  ctx.arc(3, -3, 1.5, 0, Math.PI * 2);
+  ctx.fill();
+}
+
+function drawMoth(t) {
+  ctx.fillStyle = t.color;
+  ctx.beginPath();
+  ctx.moveTo(0, -12);
+  ctx.lineTo(6, 0);
+  ctx.lineTo(0, 6);
+  ctx.lineTo(-6, 0);
+  ctx.closePath();
+  ctx.fill();
+  ctx.fillStyle = t.accent;
+  ctx.beginPath();
+  ctx.ellipse(-10, 4, 10, 6, -0.5, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.beginPath();
+  ctx.ellipse(10, 4, 10, 6, 0.5, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#fff';
+  ctx.beginPath();
+  ctx.arc(0, -4, 4, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#aa00ff';
+  ctx.beginPath();
+  ctx.arc(0, -4, 2, 0, Math.PI * 2);
+  ctx.fill();
+}
+
+function drawBossEnemy(t, e) {
+  ctx.fillStyle = t.color;
+  ctx.beginPath();
+  ctx.moveTo(0, -16);
+  ctx.lineTo(14, 0);
+  ctx.lineTo(10, 14);
+  ctx.lineTo(-10, 14);
+  ctx.lineTo(-14, 0);
+  ctx.closePath();
+  ctx.fill();
+  ctx.fillStyle = t.accent;
+  ctx.beginPath();
+  ctx.ellipse(-14, 6, 10, 6, -0.3, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.beginPath();
+  ctx.ellipse(14, 6, 10, 6, 0.3, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#fff';
+  ctx.beginPath();
+  ctx.arc(-5, -2, 5, 0, Math.PI * 2);
+  ctx.arc(5, -2, 5, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = t.accent;
+  ctx.beginPath();
+  ctx.arc(-5, -2, 3, 0, Math.PI * 2);
+  ctx.arc(5, -2, 3, 0, Math.PI * 2);
+  ctx.fill();
+}
+
+// ── 폭발 ─────────────────────────────────────────
+function addExplosion(x, y, color) {
+  for (let i = 0; i < 12; i++) {
+    const angle = (i / 12) * Math.PI * 2 + Math.random() * 0.5;
+    const spd = Math.random() * 3 + 1;
+    explosions.push({
+      x, y,
+      vx: Math.cos(angle) * spd,
+      vy: Math.sin(angle) * spd,
+      life: 40 + Math.random() * 20,
+      maxLife: 60,
+      r: Math.random() * 4 + 2,
+      color
+    });
+  }
+}
+
+function updateExplosions() {
+  explosions = explosions.filter(e => e.life > 0);
+  explosions.forEach(e => {
+    e.x += e.vx; e.y += e.vy;
+    e.vy += 0.05;
+    e.life--;
+    e.r *= 0.97;
+  });
+}
+
+function drawExplosions() {
+  explosions.forEach(e => {
+    ctx.globalAlpha = e.life / e.maxLife;
+    ctx.beginPath();
+    ctx.arc(e.x, e.y, e.r, 0, Math.PI * 2);
+    ctx.fillStyle = e.color;
+    ctx.fill();
+  });
+  ctx.globalAlpha = 1;
+}
+
+// ── 총알 ─────────────────────────────────────────
+function shoot() {
+  bullets.push({ x: player.x, y: player.y - 20, spd: 10 });
+}
+
+function drawBullet(b) {
+  ctx.save();
+  const grad = ctx.createLinearGradient(b.x, b.y, b.x, b.y - 18);
+  grad.addColorStop(0, '#fff');
+  grad.addColorStop(1, 'rgba(0,230,255,0)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(b.x - 2, b.y - 18, 4, 18);
+  ctx.restore();
+}
+
+function drawEnemyBullet(b) {
+  ctx.save();
+  ctx.fillStyle = '#ff4444';
+  ctx.shadowColor = '#ff0000';
+  ctx.shadowBlur = 8;
+  ctx.beginPath();
+  ctx.arc(b.x, b.y, 4, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+}
+
+// ── 충돌 ─────────────────────────────────────────
+function hit(ax, ay, aw, ah, bx, by, bw, bh) {
+  return Math.abs(ax - bx) < (aw + bw) / 2 && Math.abs(ay - by) < (ah + bh) / 2;
+}
+
+// ── 적 AI ─────────────────────────────────────────
+let formT = 0;
+let diveQueue = [], diveInterval = 0;
+
+function updateEnemies() {
+  formT += 0.012 + stage * 0.002;
+  diveInterval--;
+
+  const alive = enemies.filter(e => e.alive);
+  if (alive.length === 0) {
+    if (!stageCleared) { stageCleared = true; stageClearTimer = 120; }
+    return;
+  }
+
+  // 다이브 예약
+  if (diveInterval <= 0 && alive.length > 0) {
+    const notDiving = alive.filter(e => !e.diving);
+    if (notDiving.length > 0) {
+      const count = Math.min(Math.floor(Math.random() * 2) + 1, notDiving.length);
+      for (let i = 0; i < count; i++) {
+        const e = notDiving[Math.floor(Math.random() * notDiving.length)];
+        if (!diveQueue.includes(e)) diveQueue.push(e);
+      }
+    }
+    diveInterval = 120 - stage * 4;
+  }
+
+  if (diveQueue.length > 0) {
+    const e = diveQueue.shift();
+    if (e.alive && !e.diving) {
+      e.diving = true;
+      e.diveAngle = Math.atan2(player.y - e.y, player.x - e.x);
+      e.diveSpd = 1.8 + stage * 0.2;
+    }
+  }
+
+  enemies.forEach(e => {
+    if (!e.alive) return;
+    e.animT += 0.05;
+    if (e.hitFlash > 0) e.hitFlash--;
+
+    if (e.diving) {
+      // 플레이어 방향으로 추적
+      const tx = player.x - e.x, ty = player.y - e.y;
+      const dist = Math.sqrt(tx*tx + ty*ty);
+      e.diveAngle = Math.atan2(ty, tx);
+      e.x += Math.cos(e.diveAngle) * e.diveSpd;
+      e.y += Math.sin(e.diveAngle) * e.diveSpd;
+
+      // 화면 밖 → 복귀
+      if (e.y > H + 40 || e.x < -40 || e.x > W + 40) {
+        e.diving = false;
+        e.x = e.ox; e.y = -40;
+      }
+    } else {
+      // 편대 대형 움직임
+      const col = enemies.indexOf(e) % 10;
+      const row = Math.floor(enemies.indexOf(e) / 10);
+      e.x = e.ox + Math.sin(formT + col * 0.3) * 18;
+      e.y = e.oy + Math.sin(formT * 0.7 + row * 0.5) * 6;
+    }
+
+    // 적 사격
+    e.shootTimer--;
+    if (e.shootTimer <= 0) {
+      e.shootTimer = 150 + Math.random() * 120 - stage * 3;
+      if (e.y > 0 && e.y < H - 50) {
+        const angle = Math.atan2(player.y - e.y, player.x - e.x);
+        enemyBullets.push({
+          x: e.x, y: e.y,
+          vx: Math.cos(angle) * (2 + stage * 0.15),
+          vy: Math.sin(angle) * (2 + stage * 0.15)
+        });
+      }
+    }
+  });
+}
+
+// ── 게임 루프 ─────────────────────────────────────
+function init(newGame = true) {
+  makeStars();
+  bullets = [];
+  enemyBullets = [];
+  explosions = [];
+  diveQueue = [];
+  diveInterval = 60;
+  formT = 0;
+  stageCleared = false;
+  stageClearTimer = 0;
+  player = makePlayer();
+  makeEnemies();
+  if (newGame) { score = 0; lives = 3; stage = 1; }
+  shootCooldown = 0;
+}
+
+function nextStage() {
+  stage++;
+  bullets = [];
+  enemyBullets = [];
+  explosions = [];
+  diveQueue = [];
+  diveInterval = 60;
+  formT = 0;
+  stageCleared = false;
+  stageClearTimer = 0;
+  player = makePlayer();
+  makeEnemies();
+}
+
+let frameCount = 0;
+function loop() {
+  raf = requestAnimationFrame(loop);
+  frameCount++;
+
+  ctx.fillStyle = '#000';
+  ctx.fillRect(0, 0, W, H);
+  updateStars(); drawStars();
+
+  if (state === 'title') {
+    drawTitle();
+    return;
+  }
+  if (state === 'gameover') {
+    drawGameOver();
+    return;
+  }
+
+  // === playing ===
+  updateExplosions();
+
+  // 플레이어 이동
+  const spd = 5;
+  if ((keys['ArrowLeft'] || keys['a'] || keys['A']) && player.x - player.w/2 > 0) player.x -= spd;
+  if ((keys['ArrowRight'] || keys['d'] || keys['D']) && player.x + player.w/2 < W) player.x += spd;
+  if (player.invincible > 0) { player.invincible--; player.flash++; }
+
+  // 사격
+  shootCooldown--;
+  if ((keys[' '] || keys['z'] || keys['Z']) && shootCooldown <= 0) {
+    shoot(); shootCooldown = 12;
+  }
+
+  // 내 총알 이동 및 적 충돌
+  bullets = bullets.filter(b => b.y > -10);
+  bullets.forEach(b => { b.y -= b.spd; });
+  bullets.forEach(b => {
+    enemies.forEach(e => {
+      if (!e.alive) return;
+      if (hit(b.x, b.y, 4, 10, e.x, e.y, e.w, e.h)) {
+        b.y = -999;
+        e.hp--;
+        e.hitFlash = 6;
+        if (e.hp <= 0) {
+          e.alive = false;
+          score += e.pts;
+          if (score > hiscore) hiscore = score;
+          addExplosion(e.x, e.y, ENEMY_TYPES[e.type].color);
+        }
+      }
+    });
+  });
+
+  // 적 총알 이동 및 플레이어 충돌
+  enemyBullets = enemyBullets.filter(b => b.y < H + 10 && b.x > -10 && b.x < W + 10);
+  enemyBullets.forEach(b => { b.x += b.vx; b.y += b.vy; });
+  if (player.invincible <= 0) {
+    enemyBullets.forEach(b => {
+      if (hit(b.x, b.y, 8, 8, player.x, player.y, player.w - 8, player.h - 8)) {
+        b.y = H + 99;
+        playerHit();
+      }
+    });
+    // 적 충돌
+    enemies.forEach(e => {
+      if (!e.alive || !e.diving) return;
+      if (hit(e.x, e.y, e.w, e.h, player.x, player.y, player.w - 6, player.h - 6)) {
+        addExplosion(e.x, e.y, ENEMY_TYPES[e.type].color);
+        e.alive = false;
+        playerHit();
+      }
+    });
+  }
+
+  // 스테이지 클리어
+  if (stageCleared) {
+    stageClearTimer--;
+    ctx.save();
+    ctx.fillStyle = '#ffff00';
+    ctx.font = 'bold 32px Courier New';
+    ctx.textAlign = 'center';
+    ctx.shadowColor = '#ffaa00';
+    ctx.shadowBlur = 20;
+    ctx.fillText(`STAGE ${stage} CLEAR!`, W/2, H/2);
+    ctx.restore();
+    if (stageClearTimer <= 0) nextStage();
+  }
+
+  updateEnemies();
+
+  // 그리기
+  enemies.forEach(drawEnemy);
+  bullets.forEach(drawBullet);
+  enemyBullets.forEach(drawEnemyBullet);
+  drawExplosions();
+  drawPlayer(player);
+
+  // HUD
+  drawHUD();
+}
+
+function playerHit() {
+  addExplosion(player.x, player.y, '#00e5ff');
+  lives--;
+  if (lives <= 0) {
+    state = 'gameover';
+  } else {
+    player.invincible = 240;
+    player.flash = 0;
+  }
+}
+
+function drawHUD() {
+  // 상단 바
+  ctx.fillStyle = 'rgba(0,0,0,0.5)';
+  ctx.fillRect(0, 0, W, 36);
+
+  ctx.fillStyle = '#fff';
+  ctx.font = '14px Courier New';
+  ctx.textAlign = 'left';
+  ctx.fillText(`SCORE  ${score.toString().padStart(7,'0')}`, 10, 22);
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#aaa';
+  ctx.fillText(`HI  ${hiscore.toString().padStart(7,'0')}`, W/2, 22);
+  ctx.textAlign = 'right';
+  ctx.fillStyle = '#ffff00';
+  ctx.fillText(`STAGE ${stage}`, W - 10, 22);
+
+  // 잔기
+  for (let i = 0; i < lives - 1; i++) {
+    ctx.save();
+    ctx.translate(18 + i * 28, H - 20);
+    ctx.fillStyle = '#00e5ff';
+    ctx.beginPath();
+    ctx.moveTo(0, -8);
+    ctx.lineTo(5, 2);
+    ctx.lineTo(-5, 2);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  }
+}
+
+function drawTitle() {
+  // 타이틀
+  ctx.save();
+  ctx.textAlign = 'center';
+
+  ctx.font = 'bold 60px Courier New';
+  ctx.fillStyle = '#ffdd00';
+  ctx.shadowColor = '#ff8800';
+  ctx.shadowBlur = 30;
+  ctx.fillText('GALAGA', W/2, 200);
+
+  ctx.shadowBlur = 0;
+  ctx.font = '16px Courier New';
+  ctx.fillStyle = '#fff';
+  ctx.fillText(`HI-SCORE   ${hiscore.toString().padStart(7,'0')}`, W/2, 260);
+
+  ctx.font = '14px Courier New';
+  ctx.fillStyle = Math.floor(frameCount / 30) % 2 === 0 ? '#ffff00' : '#ff8800';
+  ctx.fillText('[ SPACE ] 또는 [ Z ] 시작', W/2, 360);
+
+  ctx.fillStyle = '#888';
+  ctx.font = '13px Courier New';
+  ctx.fillText('← → 이동    SPACE / Z 사격', W/2, 420);
+
+  ctx.restore();
+
+  // 데모 적
+  const t = frameCount * 0.02;
+  const demoEnemies = [
+    {x: W/2 - 80, y: 480, type:'bee'},
+    {x: W/2 - 40, y: 480, type:'moth'},
+    {x: W/2,      y: 480, type:'boss'},
+    {x: W/2 + 40, y: 480, type:'moth'},
+    {x: W/2 + 80, y: 480, type:'bee'},
+  ];
+  demoEnemies.forEach((de, i) => {
+    ctx.save();
+    ctx.translate(de.x + Math.sin(t + i * 0.5) * 10, de.y + Math.sin(t * 0.7) * 5);
+    const tt = ENEMY_TYPES[de.type];
+    if (de.type === 'bee') drawBee(tt);
+    else if (de.type === 'moth') drawMoth(tt);
+    else drawBossEnemy(tt, {});
+    ctx.restore();
+  });
+}
+
+function drawGameOver() {
+  ctx.save();
+  ctx.textAlign = 'center';
+  ctx.font = 'bold 48px Courier New';
+  ctx.fillStyle = '#ff2222';
+  ctx.shadowColor = '#ff0000';
+  ctx.shadowBlur = 20;
+  ctx.fillText('GAME OVER', W/2, 220);
+
+  ctx.shadowBlur = 0;
+  ctx.font = '20px Courier New';
+  ctx.fillStyle = '#ffdd00';
+  ctx.fillText(`SCORE  ${score.toString().padStart(7,'0')}`, W/2, 290);
+  ctx.fillStyle = '#aaa';
+  ctx.fillText(`HI  ${hiscore.toString().padStart(7,'0')}`, W/2, 325);
+  ctx.fillText(`STAGE  ${stage}`, W/2, 360);
+
+  ctx.font = '14px Courier New';
+  ctx.fillStyle = Math.floor(frameCount / 30) % 2 === 0 ? '#ffff00' : '#888';
+  ctx.fillText('[ SPACE ] 다시 시작', W/2, 430);
+  ctx.restore();
+}
+
+// ── 입력 ─────────────────────────────────────────
+document.addEventListener('keydown', e => {
+  keys[e.key] = true;
+  if (state === 'title' && (e.key === ' ' || e.key === 'z' || e.key === 'Z')) {
+    state = 'playing'; init(true);
+  } else if (state === 'gameover' && (e.key === ' ' || e.key === 'z' || e.key === 'Z')) {
+    state = 'playing'; init(true);
+  }
+  if (['ArrowLeft','ArrowRight','ArrowUp','ArrowDown',' '].includes(e.key)) e.preventDefault();
+});
+document.addEventListener('keyup', e => { keys[e.key] = false; });
+
+// ── 시작 ─────────────────────────────────────────
+makeStars();
+bullets = []; enemyBullets = []; explosions = [];
+player = makePlayer();
+enemies = []; diveQueue = [];
+loop();
+</script>
+</body>
+</html>

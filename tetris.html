@@ -1,0 +1,452 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>테트리스</title>
+<style>
+* { margin: 0; padding: 0; box-sizing: border-box; }
+
+body {
+  background: #0f0f23;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  min-height: 100vh;
+  font-family: 'Courier New', monospace;
+  color: #fff;
+  user-select: none;
+}
+
+h1 {
+  font-size: 2rem;
+  letter-spacing: 8px;
+  color: #00d4ff;
+  text-shadow: 0 0 20px #00d4ff;
+  margin-bottom: 20px;
+}
+
+#wrapper {
+  display: flex;
+  gap: 20px;
+  align-items: flex-start;
+}
+
+#board {
+  border: 2px solid #333;
+  box-shadow: 0 0 30px rgba(0,212,255,0.2);
+  background: #111;
+}
+
+#sidebar {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  width: 120px;
+}
+
+.box {
+  background: #1a1a2e;
+  border: 1px solid #333;
+  border-radius: 8px;
+  padding: 12px;
+  text-align: center;
+}
+
+.box label {
+  display: block;
+  font-size: 10px;
+  color: #666;
+  letter-spacing: 2px;
+  text-transform: uppercase;
+  margin-bottom: 6px;
+}
+
+.box .val {
+  font-size: 24px;
+  font-weight: bold;
+  color: #00d4ff;
+}
+
+#next-canvas {
+  display: block;
+  margin: 0 auto;
+}
+
+.keys {
+  font-size: 11px;
+  color: #555;
+  line-height: 2;
+  text-align: left;
+}
+
+.keys b { color: #aaa; }
+
+#overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(0,0,0,0.75);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 10;
+}
+
+#overlay.hidden { display: none; }
+
+#overlay-box {
+  background: #1a1a2e;
+  border: 2px solid #00d4ff;
+  border-radius: 12px;
+  padding: 40px 50px;
+  text-align: center;
+  box-shadow: 0 0 40px rgba(0,212,255,0.3);
+}
+
+#overlay-box h2 {
+  font-size: 2rem;
+  color: #00d4ff;
+  margin-bottom: 10px;
+}
+
+#overlay-box p {
+  color: #aaa;
+  font-size: 0.9rem;
+  margin-bottom: 20px;
+}
+
+#overlay-box button {
+  background: #00d4ff;
+  color: #000;
+  border: none;
+  padding: 10px 30px;
+  font-size: 1rem;
+  font-family: inherit;
+  font-weight: bold;
+  border-radius: 6px;
+  cursor: pointer;
+  letter-spacing: 2px;
+}
+
+#overlay-box button:hover { background: #00aacc; }
+</style>
+</head>
+<body>
+
+<h1>TETRIS</h1>
+
+<div id="wrapper">
+  <canvas id="board" width="300" height="600"></canvas>
+  <div id="sidebar">
+    <div class="box">
+      <label>점수</label>
+      <div class="val" id="score">0</div>
+    </div>
+    <div class="box">
+      <label>레벨</label>
+      <div class="val" id="level">1</div>
+    </div>
+    <div class="box">
+      <label>라인</label>
+      <div class="val" id="lines">0</div>
+    </div>
+    <div class="box">
+      <label>다음</label>
+      <canvas id="next-canvas" width="100" height="80"></canvas>
+    </div>
+    <div class="box keys">
+      <b>← →</b> 이동<br>
+      <b>↑</b> 회전<br>
+      <b>↓</b> 빠르게<br>
+      <b>Space</b> 낙하<br>
+      <b>P</b> 정지
+    </div>
+  </div>
+</div>
+
+<div id="overlay">
+  <div id="overlay-box">
+    <h2>TETRIS</h2>
+    <p>블록을 쌓아 라인을 지우세요!</p>
+    <button id="start-btn" onclick="startGame()">시작하기</button>
+  </div>
+</div>
+
+<script>
+const COLS = 10;
+const ROWS = 20;
+const SZ = 30;
+
+const canvas = document.getElementById('board');
+const ctx = canvas.getContext('2d');
+const nc = document.getElementById('next-canvas');
+const nctx = nc.getContext('2d');
+const overlay = document.getElementById('overlay');
+const overlayBox = document.getElementById('overlay-box');
+
+// 테트로미노 정의
+const SHAPES = [
+  { cells: [[0,1],[1,1],[2,1],[3,1]], color: '#00f5ff' }, // I
+  { cells: [[0,0],[1,0],[0,1],[1,1]], color: '#ffd700' }, // O
+  { cells: [[1,0],[0,1],[1,1],[2,1]], color: '#bf00ff' }, // T
+  { cells: [[2,0],[0,1],[1,1],[2,1]], color: '#ff8c00' }, // L
+  { cells: [[0,0],[0,1],[1,1],[2,1]], color: '#0080ff' }, // J
+  { cells: [[1,0],[2,0],[0,1],[1,1]], color: '#00e600' }, // S
+  { cells: [[0,0],[1,0],[1,1],[2,1]], color: '#ff2020' }, // Z
+];
+
+let board, piece, next, score, level, lines, paused, gameRunning, raf, lastTime, dropAcc, dropInterval;
+
+function createBoard() {
+  return Array.from({ length: ROWS }, () => new Array(COLS).fill(null));
+}
+
+function randomPiece() {
+  const s = SHAPES[Math.floor(Math.random() * SHAPES.length)];
+  return {
+    cells: s.cells.map(([x, y]) => [x, y]),
+    color: s.color,
+    ox: 3,
+    oy: 0
+  };
+}
+
+function cellsOf(p) {
+  return p.cells.map(([x, y]) => [x + p.ox, y + p.oy]);
+}
+
+function valid(p) {
+  return cellsOf(p).every(([x, y]) =>
+    x >= 0 && x < COLS && y < ROWS && (y < 0 || !board[y][x])
+  );
+}
+
+function rotatePiece(p) {
+  // 중심 기준 90도 회전
+  const cx = (Math.max(...p.cells.map(c => c[0])) + Math.min(...p.cells.map(c => c[0]))) / 2;
+  const cy = (Math.max(...p.cells.map(c => c[1])) + Math.min(...p.cells.map(c => c[1]))) / 2;
+  const rotated = p.cells.map(([x, y]) => [
+    Math.round(cy - y + cx),
+    Math.round(x - cx + cy)
+  ]);
+  const np = { ...p, cells: rotated };
+  // 벽 킥
+  for (const dx of [0, -1, 1, -2, 2]) {
+    const kicked = { ...np, ox: np.ox + dx };
+    if (valid(kicked)) return kicked;
+  }
+  return p;
+}
+
+function lock() {
+  cellsOf(piece).forEach(([x, y]) => {
+    if (y >= 0) board[y][x] = piece.color;
+  });
+  clearLines();
+  piece = next;
+  piece.ox = 3;
+  piece.oy = 0;
+  next = randomPiece();
+  if (!valid(piece)) {
+    endGame();
+  }
+}
+
+function clearLines() {
+  let count = 0;
+  for (let r = ROWS - 1; r >= 0; r--) {
+    if (board[r].every(c => c !== null)) {
+      board.splice(r, 1);
+      board.unshift(new Array(COLS).fill(null));
+      count++;
+      r++;
+    }
+  }
+  if (count > 0) {
+    const pts = [0, 100, 300, 500, 800];
+    score += (pts[count] || 1200) * level;
+    lines += count;
+    level = Math.floor(lines / 10) + 1;
+    dropInterval = Math.max(80, 800 - (level - 1) * 72);
+    updateUI();
+  }
+}
+
+function ghostY() {
+  let dy = 0;
+  while (valid({ ...piece, oy: piece.oy + dy + 1 })) dy++;
+  return piece.oy + dy;
+}
+
+function drawBlock(c, x, y, color, alpha = 1) {
+  c.globalAlpha = alpha;
+  c.fillStyle = color;
+  c.fillRect(x * SZ + 1, y * SZ + 1, SZ - 2, SZ - 2);
+  // 하이라이트
+  c.fillStyle = 'rgba(255,255,255,0.25)';
+  c.fillRect(x * SZ + 1, y * SZ + 1, SZ - 2, 5);
+  c.fillStyle = 'rgba(0,0,0,0.25)';
+  c.fillRect(x * SZ + 1, y * SZ + SZ - 6, SZ - 2, 5);
+  c.globalAlpha = 1;
+}
+
+function draw() {
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+  // 격자
+  ctx.strokeStyle = '#1c1c2e';
+  ctx.lineWidth = 0.5;
+  for (let r = 0; r < ROWS; r++) {
+    for (let c = 0; c < COLS; c++) {
+      ctx.strokeRect(c * SZ, r * SZ, SZ, SZ);
+    }
+  }
+
+  // 보드
+  for (let r = 0; r < ROWS; r++) {
+    for (let c = 0; c < COLS; c++) {
+      if (board[r][c]) drawBlock(ctx, c, r, board[r][c]);
+    }
+  }
+
+  // 고스트
+  const gy = ghostY();
+  if (gy !== piece.oy) {
+    piece.cells.forEach(([x, y]) => {
+      const ry = y + gy;
+      if (ry >= 0) {
+        ctx.globalAlpha = 0.15;
+        ctx.fillStyle = piece.color;
+        ctx.fillRect(
+          (x + piece.ox) * SZ + 1,
+          ry * SZ + 1,
+          SZ - 2, SZ - 2
+        );
+        ctx.globalAlpha = 1;
+      }
+    });
+  }
+
+  // 현재 피스
+  piece.cells.forEach(([x, y]) => {
+    const ry = y + piece.oy;
+    if (ry >= 0) drawBlock(ctx, x + piece.ox, ry, piece.color);
+  });
+
+  // 다음 피스
+  nctx.clearRect(0, 0, nc.width, nc.height);
+  const ns = 20;
+  const nxOff = Math.floor((nc.width / ns - next.cells.reduce((m, c) => Math.max(m, c[0]), 0) - 1) / 2);
+  const nyOff = Math.floor((nc.height / ns - next.cells.reduce((m, c) => Math.max(m, c[1]), 0) - 1) / 2);
+  next.cells.forEach(([x, y]) => {
+    nctx.fillStyle = next.color;
+    nctx.fillRect((x + nxOff) * ns + 1, (y + nyOff) * ns + 1, ns - 2, ns - 2);
+    nctx.fillStyle = 'rgba(255,255,255,0.25)';
+    nctx.fillRect((x + nxOff) * ns + 1, (y + nyOff) * ns + 1, ns - 2, 4);
+  });
+}
+
+function updateUI() {
+  document.getElementById('score').textContent = score.toLocaleString();
+  document.getElementById('level').textContent = level;
+  document.getElementById('lines').textContent = lines;
+}
+
+function gameLoop(ts) {
+  if (!gameRunning) return;
+  if (!paused) {
+    const dt = ts - lastTime;
+    dropAcc += dt;
+    if (dropAcc >= dropInterval) {
+      dropAcc = 0;
+      if (valid({ ...piece, oy: piece.oy + 1 })) {
+        piece.oy++;
+      } else {
+        lock();
+      }
+    }
+    draw();
+  }
+  lastTime = ts;
+  raf = requestAnimationFrame(gameLoop);
+}
+
+function startGame() {
+  board = createBoard();
+  score = 0; level = 1; lines = 0;
+  dropInterval = 800; dropAcc = 0;
+  paused = false; gameRunning = true;
+  next = randomPiece();
+  piece = randomPiece();
+  piece.ox = 3; piece.oy = 0;
+  updateUI();
+  overlay.classList.add('hidden');
+  cancelAnimationFrame(raf);
+  lastTime = performance.now();
+  raf = requestAnimationFrame(gameLoop);
+}
+
+function endGame() {
+  gameRunning = false;
+  overlayBox.innerHTML = `
+    <h2>GAME OVER</h2>
+    <p>점수: ${score.toLocaleString()} | 레벨: ${level} | 라인: ${lines}</p>
+    <br>
+    <button onclick="startGame()">다시하기</button>
+  `;
+  overlay.classList.remove('hidden');
+}
+
+function togglePause() {
+  if (!gameRunning) return;
+  paused = !paused;
+  if (paused) {
+    overlayBox.innerHTML = `
+      <h2>일시정지</h2>
+      <p></p>
+      <button onclick="togglePause()">계속하기</button>
+    `;
+    overlay.classList.remove('hidden');
+  } else {
+    overlay.classList.add('hidden');
+    lastTime = performance.now();
+    raf = requestAnimationFrame(gameLoop);
+  }
+}
+
+document.addEventListener('keydown', e => {
+  if (!gameRunning) return;
+
+  if (e.key === 'p' || e.key === 'P') { togglePause(); return; }
+  if (paused) return;
+
+  switch (e.key) {
+    case 'ArrowLeft':
+      if (valid({ ...piece, ox: piece.ox - 1 })) piece.ox--;
+      e.preventDefault(); break;
+    case 'ArrowRight':
+      if (valid({ ...piece, ox: piece.ox + 1 })) piece.ox++;
+      e.preventDefault(); break;
+    case 'ArrowDown':
+      if (valid({ ...piece, oy: piece.oy + 1 })) { piece.oy++; dropAcc = 0; }
+      e.preventDefault(); break;
+    case 'ArrowUp':
+      piece = rotatePiece(piece);
+      e.preventDefault(); break;
+    case ' ':
+      piece.oy = ghostY();
+      lock(); dropAcc = 0;
+      e.preventDefault(); break;
+  }
+  draw();
+});
+
+// 초기 화면 그리기
+board = createBoard();
+next = randomPiece();
+piece = { cells: [[0,0]], color: '#000', ox: 0, oy: 0 };
+draw();
+</script>
+</body>
+</html>
